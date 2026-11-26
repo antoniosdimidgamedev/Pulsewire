@@ -28,6 +28,8 @@ data class Conversation(
 data class MessageDelivery(
     val status: String = "sent",
     val readBy: List<String> = emptyList(),
+    val delivered: Boolean = false,
+    val read: Boolean = false,
     val error: String? = null,
 )
 
@@ -42,6 +44,14 @@ data class Message(
     val deletedAt: String? = null,
     val replyToId: String? = null,
     val delivery: MessageDelivery? = null,
+    val type: String = "text",
+    val mediaUrl: String? = null,
+    val thumbnailUrl: String? = null,
+    val fileSize: Long? = null,
+    val duration: Long? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val locationName: String? = null,
 )
 
 @Serializable
@@ -147,6 +157,31 @@ data class EditMessageRequest(val body: String)
 
 @Serializable
 data class AddMemberRequest(val handle: String)
+
+@Serializable
+data class SendMediaRequest(
+    val conversationId: String,
+    val mediaUrl: String,
+    val thumbnailUrl: String? = null,
+    val type: String,
+    val caption: String? = null,
+    val fileSize: Long? = null,
+    val duration: Long? = null,
+)
+
+@Serializable
+data class SendLocationRequest(
+    val conversationId: String,
+    val latitude: Double,
+    val longitude: Double,
+    val locationName: String? = null,
+)
+
+@Serializable
+data class UploadResponse(
+    val url: String,
+    val thumbnailUrl: String? = null,
+)
 
 /** A user-facing API failure with no secrets or request bodies attached. */
 class ApiException(

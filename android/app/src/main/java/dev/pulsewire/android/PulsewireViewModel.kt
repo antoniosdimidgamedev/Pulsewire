@@ -1,6 +1,8 @@
 package dev.pulsewire.android
 
 import android.app.Application
+import android.content.ContentResolver
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -15,6 +17,7 @@ import dev.pulsewire.android.data.SearchResult
 import dev.pulsewire.android.data.SessionStore
 import dev.pulsewire.android.data.User
 import dev.pulsewire.android.ui.NewConversationKind
+import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,6 +33,7 @@ sealed interface Screen {
     data object Search : Screen
     data object Settings : Screen
     data object About : Screen
+    data object Call(val conversationId: String, val isVideo: Boolean = false) : Screen
 }
 
 data class PulsewireUiState(
@@ -48,6 +52,9 @@ data class PulsewireUiState(
     val working: Boolean = false,
     val notice: String? = null,
     val savedHandles: List<String> = emptyList(),
+    val callActive: Boolean = false,
+    val callType: String = "voice",
+    val callPeer: String? = null,
 )
 
 class PulsewireViewModel(application: Application) : AndroidViewModel(application) {
@@ -219,6 +226,135 @@ class PulsewireViewModel(application: Application) : AndroidViewModel(applicatio
                 fail(error)
             }
         }
+    }
+
+    fun sendMedia(
+        conversationId: String,
+        mediaUrl: String,
+        thumbnailUrl: String? = null,
+        type: String,
+        caption: String? = null,
+        fileSize: Long? = null,
+        duration: Long? = null,
+    ) {
+        viewModelScope.launch {
+            state = state.copy(working = true, notice = null)
+            try {
+                val client = client()
+                val message = client.sendMedia(
+                    conversationId = conversationId,
+                    mediaUrl = mediaUrl,
+                    thumbnailUrl = thumbnailUrl,
+                    type = type,
+                    caption = caption,
+                    fileSize = fileSize,
+                    duration = duration,
+                )
+                state = state.copy(
+                    messages = (state.messages + message).distinctBy { it.id },
+                    working = false,
+                )
+                markConversationRead(conversationId)
+                loadConversations(showSpinner = false)
+            } catch (error: Throwable) {
+                state = state.copy(working = false)
+                fail(error)
+            }
+        }
+    }
+
+    fun sendLocation(
+        conversationId: String,
+        latitude: Double,
+        longitude: Double,
+        locationName: String? = null,
+    ) {
+        viewModelScope.launch {
+            state = state.copy(working = true, notice = null)
+            try {
+                val client = client()
+                val message = client.sendLocation(
+                    conversationId = conversationId,
+                    latitude = latitude,
+                    longitude = longitude,
+                    locationName = locationName,
+                )
+                state = state.copy(
+                    messages = (state.messages + message).distinctBy { it.id },
+                    working = false,
+                )
+                markConversationRead(conversationId)
+                loadConversations(showSpinner = false)
+            } catch (error: Throwable) {
+                state = state.copy(working = false)
+                fail(error)
+            }
+        }
+    }
+
+    fun handleSelectedMedia(uri: Uri, type: String) {
+        val conversationId = (screen as? Screen.Chat)?.conversationId ?: return
+        viewModelScope.launch {
+            state = state.copy(working = true, notice = null)
+            try {
+                val contentResolver = application.contentResolver
+                val inputStream = contentResolver.openInputStream(uri) ?: return
+                val bytes = inputStream.readBytes()
+                inputStream.close()
+
+                val fileName = uri.lastPathSegment ?: "file"
+                val tempFile = java.io.File.createTempFile("pulsewire_upload", null)
+                tempFile.writeBytes(bytes)
+
+                val client = client()
+                val upload = client.uploadMedia(tempFile)
+                tempFile.delete()
+
+                val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
+                val mediaType = when {
+                    mimeType.startsWith("image/") -> "image"
+                    mimeType.startsWith("video/") -> "video"
+                    mimeType.startsWith("audio/") -> "audio"
+                    else -> "file"
+                }
+
+                val message = client.sendMedia(
+                    conversationId = conversationId,
+                    mediaUrl = upload.url,
+                    thumbnailUrl = upload.thumbnailUrl,
+                    type = mediaType,
+                    caption = null,
+                    fileSize = tempFile.length(),
+                    duration = null,
+                )
+                state = state.copy(
+                    messages = (state.messages + message).distinctBy { it.id },
+                    working = false,
+                )
+                markConversationRead(conversationId)
+                loadConversations(showSpinner = false)
+            } catch (error: Throwable) {
+                state = state.copy(working = false)
+                fail(error)
+            }
+        }
+    }
+
+    fun startCall(conversationId: String, isVideo: Boolean = false) {
+        screen = Screen.Call(conversationId, isVideo)
+        state = state.copy(
+            callActive = true,
+            callType = if (isVideo) "video" else "voice",
+        )
+    }
+
+    fun endCall() {
+        screen = Screen.Chat((state.activeConversation?.id) ?: "")
+        state = state.copy(
+            callActive = false,
+            callType = "voice",
+            callPeer = null,
+        )
     }
 
     fun editMessage(messageId: String, body: String) {
@@ -460,6 +596,7 @@ class PulsewireViewModel(application: Application) : AndroidViewModel(applicatio
         screen = when (val current = screen) {
             is Screen.Members -> Screen.Chat(current.conversationId)
             is Screen.Chat -> Screen.Conversations
+            is Screen.Call -> Screen.Chat(current.conversationId)
             else -> Screen.Conversations
         }
     }

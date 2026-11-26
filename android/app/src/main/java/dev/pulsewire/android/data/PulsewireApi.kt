@@ -1,5 +1,6 @@
 package dev.pulsewire.android.data
 
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +10,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -24,8 +26,8 @@ class PulsewireApi(
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
     suspend fun register(handle: String, displayName: String, password: String): AuthResponse =
@@ -126,6 +128,94 @@ class PulsewireApi(
                 body = json.encodeToString(SendMessageRequest(body)),
             ),
         ).message
+
+    suspend fun sendMedia(
+        conversationId: String,
+        mediaUrl: String,
+        thumbnailUrl: String? = null,
+        type: String,
+        caption: String? = null,
+        fileSize: Long? = null,
+        duration: Long? = null,
+    ): Message =
+        decode<MessageResponse>(
+            execute(
+                "POST",
+                "v1/conversations/$conversationId/media",
+                body = json.encodeToString(
+                    SendMediaRequest(
+                        conversationId = conversationId,
+                        mediaUrl = mediaUrl,
+                        thumbnailUrl = thumbnailUrl,
+                        type = type,
+                        caption = caption,
+                        fileSize = fileSize,
+                        duration = duration,
+                    ),
+                ),
+            ),
+        ).message
+
+    suspend fun sendLocation(
+        conversationId: String,
+        latitude: Double,
+        longitude: Double,
+        locationName: String? = null,
+    ): Message =
+        decode<MessageResponse>(
+            execute(
+                "POST",
+                "v1/conversations/$conversationId/location",
+                body = json.encodeToString(
+                    SendLocationRequest(
+                        conversationId = conversationId,
+                        latitude = latitude,
+                        longitude = longitude,
+                        locationName = locationName,
+                    ),
+                ),
+            ),
+        ).message
+
+    suspend fun uploadMedia(file: File): UploadResponse {
+        val requestBody = file.asRequestBody("application/octet-stream".toMediaType())
+        val multipartBody = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", file.name, requestBody)
+            .build()
+
+        val request = Request.Builder()
+            .url(buildUrl("v1/upload", emptyMap()))
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $token")
+            .post(multipartBody)
+            .build()
+
+        return withContext(Dispatchers.IO) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    val text = response.body?.string()
+                    if (!response.isSuccessful) {
+                        val parsed = runCatching {
+                            json.decodeFromString<ErrorEnvelope>(text.orEmpty())
+                        }.getOrNull()
+                        val message = parsed?.error?.message
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "The server returned HTTP ${response.code}."
+                        throw ApiException(message, parsed?.error?.code.orEmpty(), response.code)
+                    }
+                    decode<UploadResponse>(text)
+                }
+            } catch (error: ApiException) {
+                throw error
+            } catch (error: IOException) {
+                throw ApiException(
+                    "Could not reach Pulsewire at $baseUrl. Check the address, Wi-Fi, and that the server is running.",
+                    code = "network_error",
+                )
+            }
+        }
+    }
 
     suspend fun editMessage(messageId: String, body: String): Message =
         decode<MessageResponse>(
